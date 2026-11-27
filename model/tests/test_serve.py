@@ -1,78 +1,52 @@
-import subprocess
-import sys
-from pathlib import Path
-
 import pytest
 from fastapi.testclient import TestClient
+import serve
 
-MODEL_DIR = Path(__file__).resolve().parents[1]
-
-
-@pytest.fixture(scope="module", autouse=True)
-def trained_model(tmp_path_factory, monkeypatch_session=None):
-    # Train into a throwaway dir so we never touch a committed model file.
-    tmp_dir = tmp_path_factory.mktemp("model")
-    model_path = tmp_dir / "model.joblib"
-    subprocess.run(
-        [sys.executable, str(MODEL_DIR / "train.py")],
-        cwd=tmp_dir,
-        check=True,
-    )
-    return model_path
+DATOS = {
+    "idpozo": 3640,
+    "fecha_origen": "2006-11",
+    "horizonte": 3,
+    "prod_origen": 62.857,
+    "promedio_6m_anterior": 51.978833,
+    "antiguedad_meses": 9,
+}
 
 
-@pytest.fixture()
-def client(trained_model, monkeypatch):
-    monkeypatch.setenv("MODEL_PATH", str(trained_model))
-    import importlib
-    import sys
+class ModeloPrueba:
+    def predict(self, datos):
+        return [51.03]
 
-    already_imported = "serve" in sys.modules
-    import serve as serve_module
 
-    if already_imported:
-        importlib.reload(serve_module)
-    with TestClient(serve_module.app) as test_client:  # runs the startup hook
-        yield test_client
+@pytest.fixture
+def client(monkeypatch):
+    bundle = {
+        "version": "v_test",
+        "variables": [
+            "prod_origen",
+            "promedio_6m_anterior",
+            "antiguedad_meses",
+        ],
+        "modelos": {3: {"rf": ModeloPrueba()}},
+        "seleccionados": {3: "rf"},
+    }
+
+    monkeypatch.setattr(serve, "_bundle", None)
+    monkeypatch.setattr(serve, "cargar_modelos", lambda: bundle)
+
+    with TestClient(serve.app) as c:
+        yield c
 
 
 def test_healthz(client):
-    r = client.get("/healthz")
+    assert client.get("/healthz").status_code == 200
+
+
+def test_predict(client):
+    r = client.post("/predict", json=DATOS)
     assert r.status_code == 200
-    assert r.json() == {"status": "ok"}
+    assert r.json()["prediccion_m3"] == 51.03
 
 
-def test_healthz_is_503_without_a_model(tmp_path, monkeypatch):
-    monkeypatch.setenv("MODEL_PATH", str(tmp_path / "missing.joblib"))
-    import importlib
-
-    import serve as serve_module
-
-    importlib.reload(serve_module)
-    with TestClient(serve_module.app) as c:
-        assert c.get("/healthz").status_code == 503
-        r = c.post("/predict", json={"features": [5.1, 3.5, 1.4, 0.2]})
-        assert r.status_code == 503
-
-
-def test_index_lists_endpoints(client):
-    assert "POST /predict" in client.get("/").json()["endpoints"]
-
-
-def test_predict_returns_class_and_confidence(client):
-    r = client.post("/predict", json={"features": [5.1, 3.5, 1.4, 0.2]})
-    assert r.status_code == 200
-    body = r.json()
-    assert body["class"] in {"setosa", "versicolor", "virginica"}
-    assert 0.0 <= body["confidence"] <= 1.0
-
-
-def test_predict_validates_feature_count(client):
-    r = client.post("/predict", json={"features": [1.0]})
-    assert r.status_code == 400
-
-
-def test_metrics(client):
-    client.post("/predict", json={"features": [5.1, 3.5, 1.4, 0.2]})
-    r = client.get("/metrics")
-    assert b"model_predictions_total" in r.content
+def test_invalid_horizon(client):
+    r = client.post("/predict", json={**DATOS, "horizonte": 4})
+    assert r.status_code == 422
