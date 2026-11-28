@@ -37,3 +37,9 @@ variable "app_source_ranges" {
   type        = list(string)
   default     = ["0.0.0.0/0"]
 }
+
+variable "enable_vm_firewall" {
+  description = "Enable firewall rules for standalone VMs."
+  type        = bool
+  default     = true
+}

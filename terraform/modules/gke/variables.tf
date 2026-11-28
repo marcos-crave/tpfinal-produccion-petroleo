@@ -43,3 +43,13 @@ variable "max_node_count" {
   type        = number
   default     = 3
 }
+
+variable "node_service_account" {
+  type    = string
+  default = null
+}
+
+variable "workload_pool" {
+  type    = string
+  default = null
+}

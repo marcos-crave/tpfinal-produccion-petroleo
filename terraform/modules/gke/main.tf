@@ -18,6 +18,13 @@ resource "google_container_cluster" "this" {
   # Classroom cluster: keep the API reachable without extra networking setup.
   deletion_protection = false
 
+  dynamic "workload_identity_config" {
+    for_each = var.workload_pool == null ? [] : [var.workload_pool]
+    content {
+      workload_pool = workload_identity_config.value
+    }
+  }
+
   release_channel {
     channel = "REGULAR"
   }
@@ -31,7 +38,15 @@ resource "google_container_node_pool" "primary" {
   node_count = var.node_count
 
   node_config {
-    machine_type = var.machine_type
+    service_account = var.node_service_account
+    machine_type    = var.machine_type
+
+    dynamic "workload_metadata_config" {
+      for_each = var.workload_pool == null ? [] : [var.workload_pool]
+      content {
+        mode = "GKE_METADATA"
+      }
+    }
     disk_size_gb = 30
     disk_type    = "pd-standard"
 

@@ -16,6 +16,8 @@ resource "google_compute_subnetwork" "this" {
 }
 
 resource "google_compute_firewall" "allow_ssh" {
+  count = var.enable_vm_firewall ? 1 : 0
+
   name    = "${var.name_prefix}-allow-ssh"
   network = google_compute_network.this.id
 
@@ -31,6 +33,8 @@ resource "google_compute_firewall" "allow_ssh" {
 }
 
 resource "google_compute_firewall" "allow_app_port" {
+  count = var.enable_vm_firewall ? 1 : 0
+
   name    = "${var.name_prefix}-allow-app"
   network = google_compute_network.this.id
 
@@ -46,6 +50,8 @@ resource "google_compute_firewall" "allow_app_port" {
 }
 
 resource "google_compute_firewall" "allow_health_checks" {
+  count = var.enable_vm_firewall ? 1 : 0
+
   name    = "${var.name_prefix}-allow-health-checks"
   network = google_compute_network.this.id
 
