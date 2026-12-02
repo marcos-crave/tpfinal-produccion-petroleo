@@ -1,21 +1,3 @@
-# Class 4 (CI/CD with GitHub Actions and OIDC).
-#   1) pytest for app/, model/, pow/ and the Anvil exporter
-#   2) docker build + smoke test (/healthz) for each service
-#   3) on a push to main or a vX.Y.Z tag: push to Artifact Registry,
-#      authenticated via Workload Identity Federation (OIDC). No JSON key.
-#
-# Tags pushed (scripts/compute-tags.sh): every push -> :<git sha>;
-# a tag vX.Y.Z -> also :vX.Y.Z. There is no :latest (a moving tag is not a version).
-#   git tag v0.1.0 && git push origin v0.1.0
-#
-# REPOSITORY VARIABLES (Settings > Secrets and variables > Actions > Variables).
-# They are identifiers, not secrets. Until GCP_PROJECT_ID exists the publish
-# job is SKIPPED (grey), so a fresh copy of the template stays green.
-#   GCP_PROJECT_ID                  e.g. "mi-proyecto-123"
-#   GCP_WORKLOAD_IDENTITY_PROVIDER  projects/<NUMBER>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
-#   GCP_SERVICE_ACCOUNT             e.g. "ci-artifact-writer@mi-proyecto-123.iam.gserviceaccount.com"
-#   GCP_REGION                      optional, default us-central1
-#   AR_REPOSITORY                   optional, default infra-cloud-template
 name: ci
 
 on:
@@ -24,16 +6,12 @@ on:
     tags: ["v*"]
   pull_request:
 
-# Least privilege by default; only the publish job may ask for an OIDC token.
 permissions:
   contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        service: [app, model, pow, observability/anvil-exporter]
     steps:
       - uses: actions/checkout@v4
 
@@ -41,9 +19,14 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: pytest ${{ matrix.service }}
-        working-directory: ${{ matrix.service }}
-        run: uv run --python 3.12 --with-requirements requirements.txt --with pytest --with httpx pytest -q
+      - name: Pruebas automatizadas
+        working-directory: model
+        run: |
+          uv run --python 3.12 \
+            --with-requirements requirements.txt \
+            --with pytest==8.3.3 \
+            --with httpx==0.27.2 \
+            python -m pytest -q
 
   build:
     needs: test
@@ -51,62 +34,59 @@ jobs:
     strategy:
       matrix:
         include:
-          - service: app
-            port: 8080
-          - service: model
-            port: 8081
-          - service: pow
-            port: 8090
+          - service: api
+            dockerfile: Dockerfile
+          - service: train
+            dockerfile: Dockerfile.train
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: docker build ${{ matrix.service }}
-        run: docker build -t "${{ matrix.service }}:${{ github.sha }}" "./${{ matrix.service }}"
-
-      - name: Smoke test (GET /healthz)
-        env:
-          IMAGE: ${{ matrix.service }}:${{ github.sha }}
-          PORT: ${{ matrix.port }}
+      - name: Construir imagen Docker
         run: |
-          docker run -d --name smoke -p "$PORT:$PORT" "$IMAGE"
-          # Retry for up to ~30 s instead of a fixed sleep: runners vary.
-          if ! curl -sf --retry 30 --retry-delay 1 --retry-all-errors "http://localhost:$PORT/healthz"; then
-            echo "::error::the container did not answer /healthz. Its logs:"
-            docker logs smoke
-            exit 1
-          fi
-          docker rm -f smoke
+          docker build \
+            -f model/${{ matrix.dockerfile }} \
+            -t "${{ matrix.service }}:${{ github.sha }}" \
+            ./model
+
+      - name: Smoke test API
+        if: matrix.service == 'api'
+        run: |
+          docker run --rm \
+            -v "$PWD/model/tests:/app/tests:ro" \
+            "api:${{ github.sha }}" \
+            sh -c "pip install -q pytest==8.3.3 httpx==0.27.2 && python -m pytest -q tests/test_serve.py"
+
+      - name: Smoke test entrenamiento
+        if: matrix.service == 'train'
+        run: |
+          docker run --rm "train:${{ github.sha }}" \
+            python -c "import train; print('Modulo de entrenamiento disponible')"
 
   publish:
-    # Never on pull requests; skipped (not failed) until the variables exist.
     if: github.event_name == 'push' && vars.GCP_PROJECT_ID != ''
     needs: build
     runs-on: ubuntu-latest
+
     permissions:
       contents: read
-      id-token: write # lets THIS job ask GitHub for an OIDC token
+      id-token: write
+
     strategy:
       matrix:
-        service: [app, model, pow]
+        include:
+          - service: api
+            dockerfile: Dockerfile
+          - service: train
+            dockerfile: Dockerfile.train
+
     env:
-      REGION: ${{ vars.GCP_REGION || 'us-central1' }}
-      AR_REPO: ${{ vars.AR_REPOSITORY || 'infra-cloud-template' }}
+      REGION: ${{ vars.GCP_REGION }}
+      AR_REPO: ${{ vars.AR_REPOSITORY }}
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check repository variables
-        env:
-          WIP: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          SA: ${{ vars.GCP_SERVICE_ACCOUNT }}
-        run: |
-          [ -n "$SA" ] || { echo "::error::repository variable GCP_SERVICE_ACCOUNT is empty"; exit 1; }
-          case "$WIP" in
-            projects/*/locations/global/workloadIdentityPools/*/providers/*) ;;
-            *) echo "::error::GCP_WORKLOAD_IDENTITY_PROVIDER must be the full name: projects/<NUMBER>/locations/global/workloadIdentityPools/<pool>/providers/<provider>"; exit 1 ;;
-          esac
-
-      # GitHub issues a short-lived token; GCP verifies it against the
-      # provider and lets us impersonate the service account. Nothing stored.
       - id: auth
         uses: google-github-actions/auth@v2
         with:
@@ -115,15 +95,22 @@ jobs:
 
       - uses: google-github-actions/setup-gcloud@v2
 
-      - name: Configure Docker for Artifact Registry
+      - name: Autenticar Docker
         run: gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
 
-      - name: Build and push ${{ matrix.service }}
+      - name: Construir y publicar imagen
         env:
           IMAGE: ${{ env.REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ matrix.service }}
         run: |
-          mapfile -t refs < <(./scripts/compute-tags.sh "$IMAGE" "$GITHUB_SHA" "$GITHUB_REF")
+          mapfile -t refs < <(bash ./scripts/compute-tags.sh "$IMAGE" "$GITHUB_SHA" "$GITHUB_REF")
+
           args=()
           for r in "${refs[@]}"; do args+=(-t "$r"); done
-          docker build "${args[@]}" "./${{ matrix.service }}"
-          for r in "${refs[@]}"; do docker push "$r"; echo "pushed $r"; done
+
+          docker build "${args[@]}" \
+            -f model/${{ matrix.dockerfile }} ./model
+
+          for r in "${refs[@]}"; do
+            docker push "$r"
+            echo "Imagen publicada: $r"
+          done
