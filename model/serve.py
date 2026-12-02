@@ -6,6 +6,8 @@ from typing import Literal
 
 import joblib
 import pandas as pd
+import psycopg2
+from contextlib import closing
 from google.cloud import storage
 from fastapi import FastAPI, HTTPException, Response
 from fastapi.responses import JSONResponse
@@ -97,6 +99,38 @@ def metrics():
     )
 
 
+
+def registrar_prediccion(req, prediccion, modelo, version, latencia_ms):
+    host = os.getenv("POSTGRES_HOST")
+
+    if not host:
+        return
+
+    with closing(psycopg2.connect(
+        host=host,
+        port=os.getenv("POSTGRES_PORT", "5432"),
+        dbname=os.environ["POSTGRES_DB"],
+        user=os.environ["POSTGRES_USER"],
+        password=os.environ["POSTGRES_PASSWORD"],
+        connect_timeout=5
+    )) as conn:
+        with conn:
+            with conn.cursor() as cursor:
+                cursor.execute("""
+                    INSERT INTO predicciones (
+                        idpozo, fecha_origen, horizonte,
+                        prod_origen, promedio_6m_anterior,
+                        antiguedad_meses, prediccion_m3,
+                        modelo, version, latencia_ms
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                """, (
+                    req.idpozo, req.fecha_origen + "-01",
+                    req.horizonte, req.prod_origen,
+                    req.promedio_6m_anterior,
+                    req.antiguedad_meses, round(prediccion, 2),
+                    modelo, version, latencia_ms
+                ))
+
 @app.post("/predict")
 def predict(req: PredictRequest):
     if _bundle is None:
@@ -116,8 +150,15 @@ def predict(req: PredictRequest):
 
     prediccion = max(0.0, float(modelo.predict(datos)[0]))
 
+    latencia = time.perf_counter() - inicio
+
+    registrar_prediccion(
+        req, prediccion, seleccionado,
+        _bundle["version"], latencia * 1000
+    )
+
     PREDICTIONS.inc()
-    PREDICT_LATENCY.observe(time.perf_counter() - inicio)
+    PREDICT_LATENCY.observe(latencia)
 
     return {
         "idpozo": req.idpozo,

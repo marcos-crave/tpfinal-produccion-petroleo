@@ -1,29 +1,34 @@
-# Default values for the model chart, written for GKE.
-#   GKE:        --set image.repository=$AR/model --set image.tag=<sha or vX.Y.Z>
-#   k3s / k3d:  -f helm/charts/model/values-k3s.yaml
-# Install it with the release name "model" so the names in the docs match.
 image:
-  # Artifact Registry path: <REGION>-docker.pkg.dev/<PROJECT_ID>/infra-cloud-template/model
-  repository: model
-  tag: v1
+  repository: us-central1-docker.pkg.dev/unlu-ia-cravero/tpfinal-petroleo/api
+  tag: v2
   pullPolicy: IfNotPresent
 
-# Only used when autoscaling.enabled=false (with the HPA on, the HPA decides).
-replicaCount: 2
+replicaCount: 1
+
+serviceAccountName: api
 
 service:
   port: 8081
 
+model:
+  projectId: unlu-ia-cravero
+  bucketName: unlu-ia-cravero-tpfinal-modelos
+  version: v20261123_233042
+
+postgres:
+  host: postgres
+  secretName: postgres-secret
+
 resources:
   requests:
-    cpu: 100m
-    memory: 128Mi
-  limits:
-    cpu: 500m
+    cpu: 250m
     memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi
 
 autoscaling:
-  enabled: true
-  minReplicas: 2
-  maxReplicas: 8
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 5
   targetCPUUtilizationPercentage: 60

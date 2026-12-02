@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tpfinal-petroleo
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api
+  namespace: tpfinal-petroleo
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trainer
+  namespace: tpfinal-petroleo

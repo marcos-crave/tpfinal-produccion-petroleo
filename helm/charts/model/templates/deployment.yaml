@@ -1,5 +1,5 @@
 # A plain Deployment (not StatefulSet): the model has no state of its own,
-# the weights are baked into the image at build time (see model/train.py).
+# the models are loaded from Google Cloud Storage.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,12 +21,31 @@ spec:
       labels:
         app: {{ include "model.fullname" . }}
     spec:
+      serviceAccountName: {{ .Values.serviceAccountName }}
       containers:
         - name: model
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.postgres.secretName }}
+          env:
+            - name: PROJECT_ID
+              value: {{ .Values.model.projectId | quote }}
+            - name: BUCKET_NAME
+              value: {{ .Values.model.bucketName | quote }}
+            - name: MODEL_VERSION
+              value: {{ .Values.model.version | quote }}
+            - name: POSTGRES_HOST
+              value: {{ .Values.postgres.host | quote }}
           ports:
             - containerPort: {{ .Values.service.port }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: {{ .Values.service.port }}
+            periodSeconds: 5
+            failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /healthz
