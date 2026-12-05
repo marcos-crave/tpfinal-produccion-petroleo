@@ -1,0 +1,30 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: actualizar-dataset
+  namespace: tpfinal-petroleo
+spec:
+  schedule: "0 6 5 * *"
+  timeZone: "Etc/UTC"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          serviceAccountName: trainer
+          restartPolicy: Never
+          containers:
+            - name: actualizar-dataset
+              image: us-central1-docker.pkg.dev/unlu-ia-cravero/tpfinal-petroleo/train:c34b95bf6f6e9d1d5932951d20dd40d735f14c42
+              command: ["python", "update_dataset.py"]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 512Mi
+                limits:
+                  cpu: 500m
+                  memory: 1Gi

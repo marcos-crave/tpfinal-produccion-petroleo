@@ -1,0 +1,34 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: entrenamiento-v2
+  namespace: tpfinal-petroleo
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    spec:
+      serviceAccountName: trainer
+      restartPolicy: Never
+      containers:
+        - name: trainer
+          image: us-central1-docker.pkg.dev/unlu-ia-cravero/tpfinal-petroleo/train:c34b95bf6f6e9d1d5932951d20dd40d735f14c42
+          envFrom:
+            - secretRef:
+                name: postgres-secret
+          env:
+            - name: POSTGRES_HOST
+              value: postgres
+            - name: PREVIOUS_MODEL_VERSION
+              value: v20261123_233042
+            - name: DATASET_PATH
+              value: datasets/produccin-de-pozos-de-gas-y-petrleo-no-convencional.csv
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              cpu: 1500m
+              memory: 4Gi
