@@ -124,12 +124,20 @@ def preparar_horizontes(df):
 
 
 
+
 def dividir_datos(datasets_horizonte):
     variables = [
         "prod_origen",
         "promedio_6m_anterior",
         "antiguedad_meses"
     ]
+
+    ultimo_mes = min(
+        datos["fecha_objetivo"].max()
+        for datos in datasets_horizonte.values()
+    )
+
+    inicio_test = ultimo_mes - pd.DateOffset(months=2)
 
     divisiones = {}
 
@@ -138,21 +146,26 @@ def dividir_datos(datasets_horizonte):
             subset=variables + ["prod_objetivo"]
         ).copy()
 
+        fin_val = inicio_test - pd.DateOffset(months=h)
+        inicio_val = fin_val - pd.DateOffset(months=3)
+        fin_train = inicio_val - pd.DateOffset(months=h)
+
         train = datos[
-            datos["fecha_objetivo"] < "2024-10-01"
+            datos["fecha_objetivo"] < fin_train
         ].copy()
 
         val = datos[
-            (datos["fecha_objetivo"] >= "2024-10-01") &
-            (datos["fecha_objetivo"] < "2025-10-01")
+            (datos["fecha_objetivo"] >= inicio_val) &
+            (datos["fecha_objetivo"] < fin_val)
         ].copy()
 
         test = datos[
-            datos["fecha_objetivo"] >= "2025-10-01"
+            (datos["fecha_objetivo"] >= inicio_test) &
+            (datos["fecha_objetivo"] <= ultimo_mes)
         ].copy()
 
-        corte = val["fecha_origen"].min()
-        train = train[train["fecha_objetivo"] < corte].copy()
+        if train.empty or val.empty or test.empty:
+            raise ValueError(f"Datos insuficientes para horizonte {h}")
 
         divisiones[h] = {
             "train": train,
@@ -160,14 +173,16 @@ def dividir_datos(datasets_horizonte):
             "test": test
         }
 
-        print(
-            f"H{h}: Entrenamiento={len(train)}, "
-            f"Validacion={len(val)}, "
-            f"Prueba={len(test)}"
-        )
+        print(f"Horizonte {h} meses:")
+
+        for nombre, conjunto in divisiones[h].items():
+            print(
+                f"  {nombre}: {len(conjunto)} registros | "
+                f"{conjunto['fecha_objetivo'].min():%Y-%m} a "
+                f"{conjunto['fecha_objetivo'].max():%Y-%m}"
+            )
 
     return divisiones
-
 
 
 def entrenar_modelos(divisiones):
@@ -258,7 +273,183 @@ def entrenar_modelos(divisiones):
 
 
 
-def guardar_modelos(modelos, resultados):
+
+def comparar_version(modelos, seleccionados, divisiones):
+    import io
+    import joblib
+    import numpy as np
+    from sklearn.metrics import mean_absolute_error
+
+    version_anterior = os.getenv("PREVIOUS_MODEL_VERSION") or None
+    anterior = None
+
+    if version_anterior:
+        client = storage.Client(project=PROJECT_ID)
+        bucket = client.bucket(BUCKET_NAME)
+
+        blob = bucket.blob(
+            f"modelos/{version_anterior}/modelos.joblib"
+        )
+
+        anterior = joblib.load(io.BytesIO(blob.download_as_bytes()))
+    else:
+        print("Primer entrenamiento: comparacion contra el baseline")
+
+    variables = [
+        "prod_origen",
+        "promedio_6m_anterior",
+        "antiguedad_meses"
+    ]
+
+    comparaciones = []
+    aprobado = True
+
+    for h, conjuntos in divisiones.items():
+        for conjunto in ["val", "test"]:
+            datos = conjuntos[conjunto]
+
+            real = datos["prod_objetivo"].to_numpy()
+            baseline = datos["prod_origen"].to_numpy()
+
+            pred_nueva = np.maximum(
+                modelos[h][seleccionados[h]].predict(
+                    datos[variables]
+                ), 0
+            )
+
+            pred_anterior = None
+
+            if anterior is not None:
+                pred_anterior = np.maximum(
+                    anterior["modelos"][h][
+                        anterior["seleccionados"][h]
+                    ].predict(datos[anterior["variables"]]), 0
+                )
+
+            segmentos = {
+                "todos": np.ones(len(datos), dtype=bool),
+                "jovenes": datos["antiguedad_meses"].to_numpy() < 12,
+                "maduros": datos["antiguedad_meses"].to_numpy() >= 12
+            }
+
+            for segmento, mascara in segmentos.items():
+                if not mascara.any():
+                    if conjunto == "val" and anterior is not None:
+                        aprobado = False
+                    continue
+
+                mae_nuevo = float(mean_absolute_error(
+                    real[mascara], pred_nueva[mascara]
+                ))
+
+                mae_anterior = None
+
+                if pred_anterior is not None:
+                    mae_anterior = float(mean_absolute_error(
+                        real[mascara], pred_anterior[mascara]
+                    ))
+
+                mae_baseline = float(mean_absolute_error(
+                    real[mascara], baseline[mascara]
+                ))
+
+                comparaciones.append({
+                    "horizonte": h,
+                    "conjunto": conjunto,
+                    "segmento": segmento,
+                    "registros": int(mascara.sum()),
+                    "mae_nuevo": mae_nuevo,
+                    "mae_anterior": mae_anterior,
+                    "mae_baseline": mae_baseline
+                })
+
+                if conjunto == "val":
+                    if segmento == "todos":
+                        if mae_nuevo >= mae_baseline:
+                            aprobado = False
+
+                        if mae_anterior is not None:
+                            if mae_nuevo >= mae_anterior:
+                                aprobado = False
+
+                    elif mae_anterior is not None:
+                        if mae_nuevo > mae_anterior:
+                            aprobado = False
+
+                anterior_texto = (
+                    f"{mae_anterior:.2f}"
+                    if mae_anterior is not None
+                    else "No disponible"
+                )
+
+                print(
+                    f"H{h} | {conjunto} | {segmento} | "
+                    f"Nuevo={mae_nuevo:.2f} | "
+                    f"Anterior={anterior_texto} | "
+                    f"Baseline={mae_baseline:.2f}"
+                )
+
+    estado = "aprobado" if aprobado else "no_aprobado"
+
+    print("Resultado de evaluacion:", estado)
+
+    return {
+        "version_anterior": version_anterior,
+        "estado": estado,
+        "comparaciones": comparaciones
+    }
+
+
+
+def registrar_entrenamiento(metadata, estado):
+    import psycopg2
+    from psycopg2.extras import Json
+    from contextlib import closing
+
+    host = os.getenv("POSTGRES_HOST")
+
+    if not host:
+        print("PostgreSQL no configurado: registro omitido")
+        return
+
+    duracion = sum(
+        r["tiempo_entrenamiento"]
+        for r in metadata["resultados"]
+        if r["conjunto"] == "train"
+    )
+
+    with closing(psycopg2.connect(
+        host=host,
+        port=os.getenv("POSTGRES_PORT", "5432"),
+        dbname=os.environ["POSTGRES_DB"],
+        user=os.environ["POSTGRES_USER"],
+        password=os.environ["POSTGRES_PASSWORD"],
+        connect_timeout=5
+    )) as conn:
+        with conn:
+            with conn.cursor() as cursor:
+                cursor.execute("""
+                    INSERT INTO entrenamientos (
+                        version,
+                        fecha_entrenamiento,
+                        dataset,
+                        duracion_segundos,
+                        metadata,
+                        estado
+                    ) VALUES (%s,%s,%s,%s,%s,%s)
+                """, (
+                    metadata["version"],
+                    metadata["fecha_entrenamiento"],
+                    metadata["dataset"],
+                    duracion,
+                    Json(metadata),
+                    estado
+                ))
+
+    print("Entrenamiento registrado en PostgreSQL")
+
+
+def guardar_modelos(modelos, resultados, divisiones):
     import json
     import joblib
     import tempfile
@@ -286,6 +477,10 @@ def guardar_modelos(modelos, resultados):
         "antiguedad_meses"
     ]
 
+    evaluacion = comparar_version(
+        modelos, seleccionados, divisiones
+    )
+
     metadata = {
         "version": version,
         "fecha_entrenamiento": datetime.now(timezone.utc).isoformat(),
@@ -294,7 +489,8 @@ def guardar_modelos(modelos, resultados):
         "horizontes": list(modelos.keys()),
         "variables": variables,
         "modelos_seleccionados": seleccionados,
-        "resultados": resultados
+        "resultados": resultados,
+        "evaluacion_version": evaluacion
     }
 
     client = storage.Client(project=PROJECT_ID)
@@ -322,6 +518,10 @@ def guardar_modelos(modelos, resultados):
             if_generation_match=0
         )
 
+    registrar_entrenamiento(
+        metadata, evaluacion["estado"]
+    )
+
     print("Version generada:", version)
     print("Modelos seleccionados:", seleccionados)
     print(f"Archivos guardados en gs://{BUCKET_NAME}/modelos/{version}/")
@@ -333,7 +533,7 @@ def main():
     datasets_horizonte = preparar_horizontes(df)
     divisiones = dividir_datos(datasets_horizonte)
     modelos, resultados = entrenar_modelos(divisiones)
-    guardar_modelos(modelos, resultados)
+    guardar_modelos(modelos, resultados, divisiones)
 
 
 if __name__ == "__main__":
