@@ -1,6 +1,6 @@
 image:
   repository: us-central1-docker.pkg.dev/unlu-ia-cravero/tpfinal-petroleo/api
-  tag: f4659e0f310ddfc0a9e899fc007ca2e398d2d686
+  tag: 08a158a3b5f5c358d77b098e597698ff98a91d47
   pullPolicy: IfNotPresent
 
 replicaCount: 1

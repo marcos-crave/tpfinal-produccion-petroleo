@@ -1,0 +1,71 @@
+apiVersion: 1
+groups:
+    - orgId: 1
+      name: calidad-modelo
+      folder: TP Final - Produccion petrolera
+      interval: 1m
+      rules:
+        - uid: eg6lkkblv7cw0e
+          title: MAE del modelo superior al baseline
+          condition: C
+          data:
+            - refId: A
+              relativeTimeRange:
+                from: 600
+                to: 0
+              datasourceUid: prometheus
+              model:
+                editorMode: code
+                expr: |
+                  max by (version,horizonte,segmento) (
+                    model_evaluation_mae_m3{namespace="tpfinal-petroleo",conjunto="val"}
+                  )
+                  /
+                  max by (version,horizonte,segmento) (
+                    model_evaluation_baseline_mae_m3{namespace="tpfinal-petroleo",conjunto="val"} > 0
+                  )
+                instant: true
+                intervalMs: 1000
+                legendFormat: __auto
+                maxDataPoints: 43200
+                range: false
+                refId: A
+            - refId: C
+              queryType: expression
+              datasourceUid: __expr__
+              model:
+                conditions:
+                    - evaluator:
+                        params:
+                            - 1
+                        type: gt
+                      operator:
+                        type: and
+                      query:
+                        params:
+                            - C
+                      reducer:
+                        params: []
+                        type: last
+                      type: query
+                datasource:
+                    type: __expr__
+                    uid: __expr__
+                expression: A
+                intervalMs: 1000
+                maxDataPoints: 43200
+                refId: C
+                type: threshold
+          noDataState: NoData
+          execErrState: Error
+          for: 1m
+          annotations:
+            description: El modelo de prediccion de produccion petrolera presenta un error de validacion superior al baseline para el horizonte y segmento de pozos identificados en la alerta.
+            summary: El MAE del modelo supera al baseline.
+          labels:
+            component: model
+            domain: petroleo
+            severity: warning
+          isPaused: false
+          notification_settings:
+            receiver: empty
