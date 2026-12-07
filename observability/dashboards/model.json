@@ -1,10 +1,10 @@
 {
-  "title": "Model server",
+  "title": "Prediccion de produccion petrolera",
   "uid": "model",
   "tags": [
-    "catedra",
-    "infra-cloud-template",
-    "ia"
+    "ia",
+    "petroleo",
+    "tpfinal"
   ],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -22,7 +22,7 @@
       },
       "targets": [
         {
-          "expr": "sum(rate(model_predictions_total[5m]))",
+          "expr": "sum(rate(model_predictions_total{namespace=\"tpfinal-petroleo\"}[5m]))",
           "legendFormat": "predictions/s"
         }
       ]
@@ -39,7 +39,7 @@
       },
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(model_predict_seconds_bucket[5m])) by (le))",
+          "expr": "histogram_quantile(0.95, sum(rate(model_predict_seconds_bucket{namespace=\"tpfinal-petroleo\"}[5m])) by (le))",
           "legendFormat": "p95"
         }
       ]
@@ -56,12 +56,156 @@
       },
       "targets": [
         {
-          "expr": "kube_horizontalpodautoscaler_status_current_replicas{horizontalpodautoscaler=\"model\"}",
+          "expr": "kube_horizontalpodautoscaler_status_current_replicas{horizontalpodautoscaler=\"model\",namespace=\"tpfinal-petroleo\"}",
           "legendFormat": "current"
         },
         {
-          "expr": "kube_horizontalpodautoscaler_status_desired_replicas{horizontalpodautoscaler=\"model\"}",
+          "expr": "kube_horizontalpodautoscaler_status_desired_replicas{horizontalpodautoscaler=\"model\",namespace=\"tpfinal-petroleo\"}",
           "legendFormat": "desired"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Solicitudes por segundo",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(model_http_requests_total{namespace=\"tpfinal-petroleo\"}[5m]))",
+          "legendFormat": "requests/s",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Errores HTTP (%)",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "100 * (sum(rate(model_http_requests_total{namespace=\"tpfinal-petroleo\",status=~\"4..|5..\"}[5m])) or vector(0)) / sum(rate(model_http_requests_total{namespace=\"tpfinal-petroleo\"}[5m]))",
+          "legendFormat": "Errores",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Latencia total p95",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(model_http_request_duration_seconds_bucket{namespace=\"tpfinal-petroleo\"}[5m])) by (le))",
+          "legendFormat": "p95",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Consumo de CPU",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cores"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"tpfinal-petroleo\",pod=~\"model-.*\",container!=\"\",container!=\"POD\"}[5m]))",
+          "legendFormat": "{{pod}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Consumo de RAM",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"tpfinal-petroleo\",pod=~\"model-.*\",container!=\"\",container!=\"POD\"})",
+          "legendFormat": "{{pod}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "MAE modelo / baseline - Validacion",
+      "type": "timeseries",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "max by (version,horizonte,segmento) (model_evaluation_mae_m3{namespace=\"tpfinal-petroleo\",conjunto=\"val\"}) / max by (version,horizonte,segmento) (model_evaluation_baseline_mae_m3{namespace=\"tpfinal-petroleo\",conjunto=\"val\"})",
+          "legendFormat": "H{{horizonte}} - {{segmento}}",
+          "refId": "A"
         }
       ]
     }

@@ -1,5 +1,6 @@
 import os
 import io
+import json
 import time
 from contextlib import asynccontextmanager
 from typing import Literal
@@ -9,11 +10,11 @@ import pandas as pd
 import psycopg2
 from contextlib import closing
 from google.cloud import storage
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from prometheus_client import (
-    CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+    CONTENT_TYPE_LATEST, Counter, Histogram, Gauge, generate_latest
 )
 
 PROJECT_ID = os.getenv("PROJECT_ID", "unlu-ia-cravero")
@@ -29,6 +30,29 @@ PREDICT_LATENCY = Histogram(
     "model_predict_seconds", "Prediction latency in seconds"
 )
 
+HTTP_REQUESTS = Counter(
+    "model_http_requests_total",
+    "Total prediction HTTP requests",
+    ["status"]
+)
+
+HTTP_LATENCY = Histogram(
+    "model_http_request_duration_seconds",
+    "Total prediction HTTP request duration"
+)
+
+EVALUATION_MAE = Gauge(
+    "model_evaluation_mae_m3",
+    "Model evaluation MAE in cubic meters",
+    ["version", "horizonte", "segmento", "conjunto"]
+)
+
+BASELINE_MAE = Gauge(
+    "model_evaluation_baseline_mae_m3",
+    "Baseline evaluation MAE in cubic meters",
+    ["version", "horizonte", "segmento", "conjunto"]
+)
+
 _bundle = None
 
 
@@ -38,6 +62,39 @@ def cargar_modelos():
     blob = bucket.blob(f"modelos/{MODEL_VERSION}/modelos.joblib")
 
     bundle = joblib.load(io.BytesIO(blob.download_as_bytes()))
+
+    try:
+        metadata = json.loads(
+            bucket.blob(
+                f"modelos/{MODEL_VERSION}/metadata.json"
+            ).download_as_bytes()
+        )
+
+        comparaciones = metadata.get(
+            "evaluacion_version", {}
+        ).get("comparaciones", [])
+
+        for fila in comparaciones:
+            etiquetas = {
+                "version": bundle["version"],
+                "horizonte": str(fila["horizonte"]),
+                "segmento": fila["segmento"],
+                "conjunto": fila["conjunto"]
+            }
+
+            EVALUATION_MAE.labels(**etiquetas).set(
+                fila["mae_nuevo"]
+            )
+            BASELINE_MAE.labels(**etiquetas).set(
+                fila["mae_baseline"]
+            )
+
+        print("Metricas de evaluacion cargadas:",
+              len(comparaciones), flush=True)
+
+    except Exception as exc:
+        print(f"Error al cargar metricas de evaluacion: {exc}",
+              flush=True)
 
     print("Modelos cargados:", bundle["version"], flush=True)
 
@@ -61,6 +118,23 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan
 )
+
+
+@app.middleware("http")
+async def medir_solicitudes(request: Request, call_next):
+    if request.url.path != "/predict" or request.method != "POST":
+        return await call_next(request)
+
+    inicio = time.perf_counter()
+    status = 500
+
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        HTTP_REQUESTS.labels(status=str(status)).inc()
+        HTTP_LATENCY.observe(time.perf_counter() - inicio)
 
 
 class PredictRequest(BaseModel):
