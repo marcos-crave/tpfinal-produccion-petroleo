@@ -1,17 +1,8 @@
-# k6 as a Kubernetes Job: the load comes from INSIDE the cluster and hits the
-# Service by name, so it is spread over every replica the HPA adds (a
-# kubectl port-forward pins all traffic to one pod).
-#
-#   kubectl create configmap k6-script --from-file=loadtest/k6-script.js \
-#     --dry-run=client -o yaml | kubectl apply -f -
-#   kubectl delete job k6 --ignore-not-found
-#   kubectl apply -f loadtest/k6-job.yaml        # edit TARGET / SLEEP below first
-#   kubectl logs -f job/k6
-#   kubectl get hpa -w                           # in another terminal
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: k6
+  namespace: tpfinal-petroleo
 spec:
   backoffLimit: 0
   ttlSecondsAfterFinished: 600
@@ -23,14 +14,24 @@ spec:
           image: grafana/k6:2.3.0
           args: ["run", "/scripts/k6-script.js"]
           env:
-            - name: TARGET # model | servicio-patron
-              value: model
-            - name: SLEEP # 0.05 for the model
-              value: "0.05"
+            - name: MODE
+              value: "fixed"
+            - name: VUS
+              value: "1"
+            - name: DURATION
+              value: "60s"
+            - name: SLEEP
+              value: "0"
+            - name: PEAK_VUS
+              value: "30"
             - name: MODEL_URL
-              value: http://model:8081
-            - name: SERVICIO_PATRON_URL
-              value: http://servicio-patron:8080
+              value: "http://model:8081"
+          resources:
+            requests:
+              cpu: 200m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
           volumeMounts:
             - name: script
               mountPath: /scripts

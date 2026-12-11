@@ -2,13 +2,14 @@ import os
 import io
 import json
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import Literal
 
 import joblib
 import pandas as pd
 import psycopg2
-from contextlib import closing
+from psycopg2.pool import ThreadedConnectionPool
+from threading import BoundedSemaphore
 from google.cloud import storage
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
@@ -54,6 +55,9 @@ BASELINE_MAE = Gauge(
 )
 
 _bundle = None
+_db_pool = None
+DB_POOL_SIZE = 5
+_db_slots = BoundedSemaphore(DB_POOL_SIZE)
 
 
 def cargar_modelos():
@@ -103,14 +107,36 @@ def cargar_modelos():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _bundle
+    global _bundle, _db_pool
 
     try:
         _bundle = cargar_modelos()
     except Exception as exc:
         print(f"Error al cargar modelos: {exc}", flush=True)
 
-    yield
+    host = os.getenv("POSTGRES_HOST")
+
+    if host:
+        _db_pool = ThreadedConnectionPool(
+            DB_POOL_SIZE,
+            DB_POOL_SIZE,
+            host=host,
+            port=os.getenv("POSTGRES_PORT", "5432"),
+            dbname=os.environ["POSTGRES_DB"],
+            user=os.environ["POSTGRES_USER"],
+            password=os.environ["POSTGRES_PASSWORD"],
+            connect_timeout=5
+        )
+
+        print("Pool PostgreSQL iniciado:", DB_POOL_SIZE,
+              "conexiones", flush=True)
+
+    try:
+        yield
+    finally:
+        if _db_pool is not None:
+            _db_pool.closeall()
+            _db_pool = None
 
 
 app = FastAPI(
@@ -174,20 +200,41 @@ def metrics():
 
 
 
+@contextmanager
+def conexion_postgres():
+    if _db_pool is None:
+        raise HTTPException(503, "Pool PostgreSQL no disponible")
+
+    if not _db_slots.acquire(timeout=5):
+        raise HTTPException(503, "Pool PostgreSQL ocupado")
+
+    conn = None
+    descartar = False
+
+    try:
+        conn = _db_pool.getconn()
+        yield conn
+    except (psycopg2.OperationalError, psycopg2.InterfaceError):
+        descartar = True
+        raise
+    finally:
+        try:
+            if conn is not None:
+                _db_pool.putconn(
+                    conn,
+                    close=descartar or bool(conn.closed)
+                )
+        finally:
+            _db_slots.release()
+
+
 def registrar_prediccion(req, prediccion, modelo, version, latencia_ms):
     host = os.getenv("POSTGRES_HOST")
 
     if not host:
         return
 
-    with closing(psycopg2.connect(
-        host=host,
-        port=os.getenv("POSTGRES_PORT", "5432"),
-        dbname=os.environ["POSTGRES_DB"],
-        user=os.environ["POSTGRES_USER"],
-        password=os.environ["POSTGRES_PASSWORD"],
-        connect_timeout=5
-    )) as conn:
+    with conexion_postgres() as conn:
         with conn:
             with conn.cursor() as cursor:
                 cursor.execute("""
